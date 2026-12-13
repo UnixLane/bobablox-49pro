@@ -1,0 +1,629 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bobablox Strike 49 — Гипер-лёгкая пародия на CS2</title>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; font-family: 'Segoe UI', sans-serif; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #111827; color: #fff; }
+    #game { position: fixed; inset: 0; }
+    .hidden { display: none !important; }
+
+    /* Меню */
+    #menu {
+      position: fixed; inset: 0; z-index: 20;
+      background: radial-gradient(circle at center, #1e293b 0%, #090d16 100%);
+      display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 20px;
+    }
+    .badge { background: #f59e0b; color: #000; font-weight: 900; padding: 4px 12px; border-radius: 99px; font-size: 12px; margin-bottom: 10px; }
+    h1 { font-size: 46px; font-weight: 900; letter-spacing: 1px; }
+    h1 span { color: #38bdf8; }
+    .sub { color: #94a3b8; margin: 8px 0 22px; font-size: 15px; }
+    .card {
+      background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12);
+      border-radius: 12px; padding: 18px 24px; max-width: 440px; width: 100%; margin-bottom: 18px;
+      font-size: 13px; line-height: 1.7; text-align: left; color: #cbd5e1;
+    }
+    kbd { background: #334155; padding: 2px 6px; border-radius: 4px; color: #fff; font-weight: 700; font-size: 11px; }
+    #btn-play {
+      background: linear-gradient(90deg, #38bdf8, #3b82f6); border: none; color: #fff;
+      font-size: 20px; font-weight: 900; padding: 14px 44px; border-radius: 10px; cursor: pointer;
+      box-shadow: 0 8px 25px rgba(56, 189, 248, 0.35);
+    }
+    #btn-play:hover { transform: scale(1.04); }
+
+    /* HUD */
+    #hud { position: fixed; inset: 0; z-index: 10; pointer-events: none; }
+    #crosshair { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); }
+    .ch { position: absolute; background: #00ff88; box-shadow: 0 0 2px #000; }
+    .ch-t { width: 2px; height: 8px; left: -1px; bottom: 4px; }
+    .ch-b { width: 2px; height: 8px; left: -1px; top: 4px; }
+    .ch-l { height: 2px; width: 8px; top: -1px; right: 4px; }
+    .ch-r { height: 2px; width: 8px; top: -1px; left: 4px; }
+
+    #hitmarker {
+      position: absolute; top: 50%; left: 50%; width: 18px; height: 18px;
+      transform: translate(-50%, -50%) rotate(45deg);
+    }
+    #hitmarker::before, #hitmarker::after { content: ''; position: absolute; background: #ff3b5c; }
+    #hitmarker::before { left: 50%; top: 0; bottom: 0; width: 2px; transform: translateX(-50%); }
+    #hitmarker::after { top: 50%; left: 0; right: 0; height: 2px; transform: translateY(-50%); }
+
+    #scope {
+      position: fixed; inset: 0; z-index: 9; pointer-events: none;
+      background: radial-gradient(circle, transparent 26%, rgba(0,0,0,0.96) 26.5%);
+    }
+    #scope::before { content: ''; position: absolute; top: 50%; left: 0; right: 0; height: 1.5px; background: #000; }
+    #scope::after { content: ''; position: absolute; left: 50%; top: 0; bottom: 0; width: 1.5px; background: #000; }
+
+    .top-bar {
+      position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
+      background: rgba(15, 23, 42, 0.8); border: 1px solid rgba(255,255,255,0.15);
+      border-radius: 8px; padding: 6px 18px; display: flex; gap: 18px; font-weight: 800; font-size: 16px;
+    }
+    .ct { color: #38bdf8; } .t { color: #fbbf24; }
+
+    #killfeed {
+      position: absolute; top: 12px; right: 12px; display: flex; flex-direction: column; gap: 5px; align-items: flex-end;
+    }
+    .kf {
+      background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(255,255,255,0.15);
+      padding: 4px 10px; border-radius: 5px; font-size: 12px; font-weight: 700;
+    }
+
+    #msg-banner {
+      position: absolute; top: 22%; left: 50%; transform: translateX(-50%);
+      background: rgba(0,0,0,0.75); padding: 8px 20px; border-radius: 8px;
+      font-size: 20px; font-weight: 900; color: #fbbf24;
+    }
+
+    .bottom-hud {
+      position: absolute; bottom: 14px; left: 16px; right: 16px;
+      display: flex; justify-content: space-between; align-items: flex-end;
+    }
+    .pill {
+      background: rgba(15, 23, 42, 0.82); border: 1px solid rgba(255,255,255,0.15);
+      border-radius: 10px; padding: 10px 16px; font-weight: 800;
+    }
+    .hp-val { font-size: 28px; color: #4ade80; }
+    .money-val { font-size: 18px; color: #fbbf24; margin-left: 14px; }
+    .ammo-val { font-size: 26px; }
+    .wep-name { font-size: 12px; color: #94a3b8; text-align: right; }
+  </style>
+</head>
+<body>
+  <div id="game"></div>
+
+  <div id="menu">
+    <div class="badge">ГИПЕР-ЛЁГКАЯ ПАРОДИЯ</div>
+    <h1>BOBABLOX <span>STRIKE 49</span></h1>
+    <p class="sub">Как CS 2, только глупее, быстрее и с квадратными ботами</p>
+    <div class="card">
+      <div><kbd>W A S D</kbd> Бег &nbsp;|&nbsp; <kbd>Space</kbd> Прыжок &nbsp;|&nbsp; <kbd>Shift</kbd> Турбо-спринт</div>
+      <div><kbd>ЛКМ</kbd> Стрелять / Нож &nbsp;|&nbsp; <kbd>ПКМ</kbd> Зум AWP-49</div>
+      <div><kbd>1</kbd> AK-49 &nbsp;|&nbsp; <kbd>2</kbd> AWP-49 &nbsp;|&nbsp; <kbd>3</kbd> Boba-Нож</div>
+      <div><kbd>R</kbd> Перезарядка &nbsp;|&nbsp; <kbd>F</kbd> Крутить пушку &nbsp;|&nbsp; <kbd>B</kbd> Купить ХП ($49)</div>
+    </div>
+    <button id="btn-play">В БОЙ!</button>
+  </div>
+
+  <div id="scope" class="hidden"></div>
+
+  <div id="hud" class="hidden">
+    <div class="top-bar">
+      <span class="ct">ТЫ: <span id="score-me">0</span></span>
+      <span>|</span>
+      <span class="t">БОТЫ: <span id="score-bots">0</span></span>
+    </div>
+    <div id="killfeed"></div>
+    <div id="msg-banner" class="hidden"></div>
+
+    <div id="crosshair">
+      <div class="ch ch-t"></div><div class="ch ch-b"></div>
+      <div class="ch ch-l"></div><div class="ch ch-r"></div>
+    </div>
+    <div id="hitmarker" class="hidden"></div>
+
+    <div class="bottom-hud">
+      <div class="pill">
+        <span class="hp-val">+ <span id="hp">100</span></span>
+        <span class="money-val">$<span id="money">490</span></span>
+      </div>
+      <div class="pill">
+        <div class="ammo-val"><span id="ammo">30</span> / <span id="max-ammo">30</span></div>
+        <div class="wep-name" id="wep-name">AK-49 (1)</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // --- Простой глупый звук на Web Audio API ---
+    const AudioSys = {
+      ctx: null,
+      init() {
+        if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+        if (this.ctx.state === 'suspended') this.ctx.resume();
+      },
+      beep(f1, f2, dur, type = 'square', vol = 0.14) {
+        if (!this.ctx) return;
+        const t = this.ctx.currentTime;
+        const o = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        o.type = type;
+        o.frequency.setValueAtTime(f1, t);
+        o.frequency.exponentialRampToValueAtTime(Math.max(30, f2), t + dur);
+        g.gain.setValueAtTime(vol, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+        o.connect(g); g.connect(this.ctx.destination);
+        o.start(t); o.stop(t + dur);
+      },
+      shot(wep) {
+        if (wep === 'awp') this.beep(220, 40, 0.28, 'sawtooth', 0.25);
+        else if (wep === 'ak') this.beep(320, 75, 0.1, 'sawtooth', 0.16);
+        else this.beep(500, 200, 0.07, 'triangle', 0.12);
+      },
+      oof() { this.beep(340, 140, 0.18, 'triangle', 0.22); },
+      dink() { this.beep(1900, 1300, 0.08, 'sine', 0.24); }
+    };
+
+    // --- Сцена Three.js ---
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x87ceeb);
+    scene.fog = new THREE.Fog(0x87ceeb, 35, 95);
+
+    const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.1, 150);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+    document.getElementById('game').appendChild(renderer.domElement);
+
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x8b6f47, 0.9));
+    const sun = new THREE.DirectionalLight(0xfff5d6, 0.85);
+    sun.position.set(20, 35, 15);
+    scene.add(sun);
+
+    // Пол в стиле Dust
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(70, 70),
+      new THREE.MeshStandardMaterial({ color: 0xd9c29c, roughness: 0.95 })
+    );
+    floor.rotation.x = -Math.PI / 2;
+    scene.add(floor);
+
+    // Коробки-укрытия (коллайдеры)
+    const boxes = [];
+    const rayTargets = [floor];
+    const boxColors = [0xb08968, 0x9c6644, 0x64748b, 0xc2aa84];
+
+    function addBox(x, z, w, h, d, colIdx = 0) {
+      const m = new THREE.Mesh(
+        new THREE.BoxGeometry(w, h, d),
+        new THREE.MeshStandardMaterial({ color: boxColors[colIdx], roughness: 0.8 })
+      );
+      m.position.set(x, h / 2, z);
+      scene.add(m);
+      rayTargets.push(m);
+      boxes.push({ minX: x - w / 2, maxX: x + w / 2, minZ: z - d / 2, maxZ: z + d / 2, h });
+    }
+
+    // Стены по краям
+    addBox(0, -35, 70, 5, 2, 3);
+    addBox(0, 35, 70, 5, 2, 3);
+    addBox(-35, 0, 2, 5, 70, 3);
+    addBox(35, 0, 2, 5, 70, 3);
+
+    // Укрытия на арене
+    const layout = [
+      [0, 0, 3, 2.4, 3, 0],
+      [-10, -8, 4, 3, 2, 1], [10, -8, 4, 3, 2, 1],
+      [-12, 10, 2.5, 2.2, 4, 2], [12, 10, 2.5, 2.2, 4, 2],
+      [-20, 0, 3, 3.5, 6, 3], [20, 0, 3, 3.5, 6, 3],
+      [0, -18, 8, 2.5, 2, 0], [0, 18, 8, 2.5, 2, 0]
+    ];
+    layout.forEach(b => addBox(...b));
+
+    // --- Оружие от 1-го лица ---
+    const vmGroup = new THREE.Group();
+    camera.add(vmGroup);
+    scene.add(camera);
+
+    const WEAPONS = {
+      ak: { name: 'AK-49 (1)', dmg: 34, rpm: 580, clip: 30, auto: true, speed: 9 },
+      awp: { name: 'AWP-49 (2)', dmg: 120, rpm: 65, clip: 5, auto: false, speed: 8.2 },
+      knife: { name: 'Boba-Нож (3)', dmg: 65, rpm: 180, clip: 0, auto: false, speed: 12.5 }
+    };
+
+    let curWep = 'ak';
+    let ammo = { ak: 30, awp: 5, knife: 0 };
+    let scoped = false;
+    let inspectSpin = 0;
+    let recoilY = 0;
+
+    function buildGunMesh(type) {
+      vmGroup.clear();
+      const g = new THREE.Group();
+      if (type === 'knife') {
+        const blade = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.06, 0.32), new THREE.MeshStandardMaterial({ color: 0x38bdf8, metalness: 0.6 }));
+        blade.position.set(0, 0, -0.15);
+        g.add(blade);
+      } else {
+        const col = type === 'awp' ? 0x15803d : 0x7c2d12;
+        const body = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, 0.55), new THREE.MeshStandardMaterial({ color: col }));
+        const barrel = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.03, 0.35), new THREE.MeshStandardMaterial({ color: 0x1e293b }));
+        barrel.position.set(0, 0.02, -0.4);
+        g.add(body, barrel);
+        if (type === 'awp') {
+          const sc = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.25, 8), new THREE.MeshStandardMaterial({ color: 0x0f172a }));
+          sc.rotation.x = Math.PI / 2;
+          sc.position.set(0, 0.09, -0.05);
+          g.add(sc);
+        }
+      }
+      g.position.set(0.28, -0.24, -0.45);
+      vmGroup.add(g);
+    }
+    buildGunMesh('ak');
+
+    // --- Глупые Боты Bobablox ---
+    const BOT_NAMES = ['s1mple_boba', 'donk_49', 'cheburek_cs', 'blox_noob', 'awp_ded', 'pelmen_pro'];
+    const bots = [];
+    const particles = [];
+
+    function spawnBot() {
+      const root = new THREE.Group();
+      const color = Math.random() > 0.5 ? 0xf59e0b : 0xef4444;
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.7, 1.0, 0.45), new THREE.MeshStandardMaterial({ color }));
+      body.position.y = 0.8;
+      body.userData.part = 'body';
+
+      const head = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), new THREE.MeshStandardMaterial({ color: 0xfde047 }));
+      head.position.y = 1.6;
+      head.userData.part = 'head';
+
+      // Глупые глаза
+      const eyeMat = new THREE.MeshBasicMaterial({ color: 0x000000 });
+      const e1 = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, 0.05), eyeMat);
+      e1.position.set(-0.11, 0.04, 0.25);
+      const e2 = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, 0.05), eyeMat);
+      e2.position.set(0.11, 0.04, 0.25);
+      head.add(e1, e2);
+
+      root.add(body, head);
+      let sx, sz;
+      do {
+        sx = (Math.random() - 0.5) * 56;
+        sz = (Math.random() - 0.5) * 56;
+      } while (Math.hypot(sx - player.x, sz - player.z) < 14);
+
+      root.position.set(sx, 0, sz);
+      scene.add(root);
+
+      const bot = {
+        name: BOT_NAMES[Math.floor(Math.random() * BOT_NAMES.length)],
+        root, body, head,
+        hp: 100,
+        vx: (Math.random() - 0.5) * 4,
+        vz: (Math.random() - 0.5) * 4,
+        shootTimer: 1 + Math.random() * 1.5,
+        jumpVel: 0,
+        y: 0
+      };
+      body.userData.bot = bot;
+      head.userData.bot = bot;
+      bots.push(bot);
+    }
+
+    function popCubes(pos) {
+      for (let i = 0; i < 10; i++) {
+        const c = new THREE.Mesh(
+          new THREE.BoxGeometry(0.24, 0.24, 0.24),
+          new THREE.MeshStandardMaterial({ color: Math.random() * 0xffffff })
+        );
+        c.position.set(pos.x, 1, pos.z);
+        scene.add(c);
+        particles.push({
+          mesh: c,
+          vx: (Math.random() - 0.5) * 9,
+          vy: 3 + Math.random() * 6,
+          vz: (Math.random() - 0.5) * 9,
+          life: 1.5
+        });
+      }
+    }
+
+    // --- Игрок ---
+    const player = { x: 0, y: 0, z: 26, vy: 0, yaw: 0, pitch: 0, hp: 100, money: 490, kills: 0, deaths: 0 };
+    const keys = {};
+    let isPlaying = false;
+    let mouseDown = false;
+    let lastShot = 0;
+
+    function resolveBoxes(x, z, r = 0.5) {
+      let rx = Math.max(-33.5, Math.min(33.5, x));
+      let rz = Math.max(-33.5, Math.min(33.5, z));
+      for (const b of boxes) {
+        const cx = Math.max(b.minX, Math.min(rx, b.maxX));
+        const cz = Math.max(b.minZ, Math.min(rz, b.maxZ));
+        const dx = rx - cx, dz = rz - cz;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < r * r) {
+          const d = Math.sqrt(d2) || 0.001;
+          rx += (dx / d) * (r - d);
+          rz += (dz / d) * (r - d);
+        }
+      }
+      return { x: rx, z: rz };
+    }
+
+    function addKillfeed(text) {
+      const kf = document.getElementById('killfeed');
+      const el = document.createElement('div');
+      el.className = 'kf';
+      el.textContent = text;
+      kf.prepend(el);
+      setTimeout(() => el.remove(), 4000);
+    }
+
+    function showBanner(txt) {
+      const b = document.getElementById('msg-banner');
+      b.textContent = txt;
+      b.classList.remove('hidden');
+      setTimeout(() => b.classList.add('hidden'), 1400);
+    }
+
+    function updateHUD() {
+      document.getElementById('hp').textContent = Math.max(0, Math.round(player.hp));
+      document.getElementById('money').textContent = player.money;
+      document.getElementById('score-me').textContent = player.kills;
+      document.getElementById('score-bots').textContent = player.deaths;
+      document.getElementById('ammo').textContent = curWep === 'knife' ? '∞' : ammo[curWep];
+      document.getElementById('max-ammo').textContent = curWep === 'knife' ? '∞' : WEAPONS[curWep].clip;
+      document.getElementById('wep-name').textContent = WEAPONS[curWep].name;
+    }
+
+    function switchWep(id) {
+      curWep = id;
+      scoped = false;
+      camera.fov = 75;
+      camera.updateProjectionMatrix();
+      document.getElementById('scope').classList.add('hidden');
+      vmGroup.visible = true;
+      buildGunMesh(id);
+      updateHUD();
+    }
+
+    const raycaster = new THREE.Raycaster();
+    function shoot() {
+      const now = performance.now();
+      const w = WEAPONS[curWep];
+      if (now - lastShot < 60000 / w.rpm) return;
+      if (curWep !== 'knife' && ammo[curWep] <= 0) {
+        reload();
+        return;
+      }
+      lastShot = now;
+      if (curWep !== 'knife') ammo[curWep]--;
+      recoilY += curWep === 'awp' ? 0.08 : 0.025;
+      AudioSys.shot(curWep);
+      updateHUD();
+
+      raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+      const botMeshes = [];
+      bots.forEach(b => botMeshes.push(b.body, b.head));
+      const allTargets = [...botMeshes, ...rayTargets];
+      const hits = raycaster.intersectObjects(allTargets, false);
+
+      if (hits.length > 0) {
+        const h = hits[0];
+        if (curWep === 'knife' && h.distance > 3.2) return;
+        const bot = h.object.userData.bot;
+        if (bot) {
+          const isHead = h.object.userData.part === 'head';
+          const dmg = w.dmg * (isHead ? 3 : 1);
+          bot.hp -= dmg;
+          AudioSys.dink();
+
+          const hm = document.getElementById('hitmarker');
+          hm.classList.remove('hidden');
+          setTimeout(() => hm.classList.add('hidden'), 90);
+
+          if (bot.hp <= 0) {
+            AudioSys.oof();
+            popCubes(bot.root.position);
+            scene.remove(bot.root);
+            bots.splice(bots.indexOf(bot), 1);
+            player.kills++;
+            player.money += 49;
+            addKillfeed(`ТЫ [${w.name}] ${isHead ? '💀 ' : ''}${bot.name}`);
+            updateHUD();
+            setTimeout(spawnBot, 1200);
+          }
+        }
+      }
+    }
+
+    function reload() {
+      if (curWep === 'knife') return;
+      ammo[curWep] = WEAPONS[curWep].clip;
+      inspectSpin = Math.PI * 2;
+      AudioSys.beep(600, 900, 0.12, 'triangle', 0.12);
+      updateHUD();
+    }
+
+    // --- Управление ---
+    document.getElementById('btn-play').onclick = () => {
+      AudioSys.init();
+      document.getElementById('menu').classList.add('hidden');
+      document.getElementById('hud').classList.remove('hidden');
+      isPlaying = true;
+      renderer.domElement.requestPointerLock();
+      if (bots.length === 0) for (let i = 0; i < 5; i++) spawnBot();
+      updateHUD();
+    };
+
+    document.addEventListener('pointerlockchange', () => {
+      if (document.pointerLockElement !== renderer.domElement && isPlaying) {
+        mouseDown = false;
+      }
+    });
+
+    renderer.domElement.addEventListener('mousedown', (e) => {
+      if (!isPlaying) return;
+      if (document.pointerLockElement !== renderer.domElement) {
+        renderer.domElement.requestPointerLock();
+        return;
+      }
+      if (e.button === 0) {
+        mouseDown = true;
+        shoot();
+      } else if (e.button === 2 && curWep === 'awp') {
+        scoped = !scoped;
+        camera.fov = scoped ? 22 : 75;
+        camera.updateProjectionMatrix();
+        document.getElementById('scope').classList.toggle('hidden', !scoped);
+        vmGroup.visible = !scoped;
+      }
+    });
+
+    window.addEventListener('mouseup', () => { mouseDown = false; });
+    window.addEventListener('contextmenu', e => e.preventDefault());
+
+    window.addEventListener('mousemove', (e) => {
+      if (document.pointerLockElement !== renderer.domElement) return;
+      const sens = scoped ? 0.0008 : 0.0022;
+      player.yaw -= e.movementX * sens;
+      player.pitch = Math.max(-1.45, Math.min(1.45, player.pitch - e.movementY * sens));
+    });
+
+    window.addEventListener('keydown', (e) => {
+      keys[e.code] = true;
+      if (!isPlaying) return;
+      if (e.code === 'Digit1') switchWep('ak');
+      if (e.code === 'Digit2') switchWep('awp');
+      if (e.code === 'Digit3') switchWep('knife');
+      if (e.code === 'KeyR') reload();
+      if (e.code === 'KeyF') inspectSpin = Math.PI * 2;
+      if (e.code === 'KeyB') {
+        if (player.money >= 49) {
+          player.money -= 49;
+          player.hp = 100;
+          ammo.ak = 30; ammo.awp = 5;
+          showBanner('ЗАКУП ЗА $49: ФУЛЛ ХП!');
+          updateHUD();
+        }
+      }
+    });
+    window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+
+    window.addEventListener('resize', () => {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+    });
+
+    // --- Главный цикл ---
+    let prev = performance.now();
+    function loop(now) {
+      requestAnimationFrame(loop);
+      const dt = Math.min(0.05, (now - prev) / 1000);
+      prev = now;
+
+      if (isPlaying) {
+        if (mouseDown && WEAPONS[curWep].auto) shoot();
+
+        // Движение игрока
+        const spd = WEAPONS[curWep].speed * (keys['ShiftLeft'] ? 1.45 : 1);
+        let mx = 0, mz = 0;
+        const sin = Math.sin(player.yaw), cos = Math.cos(player.yaw);
+        if (keys['KeyW']) { mx -= sin; mz -= cos; }
+        if (keys['KeyS']) { mx += sin; mz += cos; }
+        if (keys['KeyA']) { mx -= cos; mz += sin; }
+        if (keys['KeyD']) { mx += cos; mz -= sin; }
+        const len = Math.hypot(mx, mz);
+        if (len > 0) {
+          const res = resolveBoxes(player.x + (mx / len) * spd * dt, player.z + (mz / len) * spd * dt);
+          player.x = res.x; player.z = res.z;
+        }
+
+        if (keys['Space'] && player.y <= 0.01) player.vy = 8.5;
+        player.vy -= 22 * dt;
+        player.y = Math.max(0, player.y + player.vy * dt);
+        if (player.y === 0) player.vy = 0;
+
+        recoilY = Math.max(0, recoilY - dt * 0.15);
+        camera.position.set(player.x, player.y + 1.65, player.z);
+        camera.rotation.order = 'YXZ';
+        camera.rotation.y = player.yaw;
+        camera.rotation.x = player.pitch + recoilY;
+
+        if (inspectSpin > 0) {
+          inspectSpin = Math.max(0, inspectSpin - dt * 10);
+          vmGroup.rotation.x = inspectSpin;
+        } else {
+          vmGroup.rotation.x = 0;
+        }
+
+        // Движение и стрельба глупых ботов
+        for (const b of bots) {
+          const next = resolveBoxes(b.root.position.x + b.vx * dt, b.root.position.z + b.vz * dt, 0.55);
+          if (next.x === b.root.position.x) b.vx *= -1;
+          if (next.z === b.root.position.z) b.vz *= -1;
+          b.root.position.x = next.x;
+          b.root.position.z = next.z;
+
+          if (Math.random() < 0.01) {
+            b.vx = (Math.random() - 0.5) * 6;
+            b.vz = (Math.random() - 0.5) * 6;
+            if (b.y === 0 && Math.random() < 0.4) b.jumpVel = 6;
+          }
+          b.jumpVel -= 18 * dt;
+          b.y = Math.max(0, b.y + b.jumpVel * dt);
+          if (b.y === 0) b.jumpVel = 0;
+          b.root.position.y = b.y;
+
+          b.root.lookAt(player.x, b.y, player.z);
+
+          // Стрельба бота по игроку
+          b.shootTimer -= dt;
+          if (b.shootTimer <= 0) {
+            b.shootTimer = 1.1 + Math.random() * 1.4;
+            const dist = Math.hypot(player.x - b.root.position.x, player.z - b.root.position.z);
+            if (dist < 28 && Math.random() < 0.45) {
+              player.hp -= 12;
+              AudioSys.beep(180, 90, 0.08, 'sawtooth', 0.12);
+              if (player.hp <= 0) {
+                player.hp = 100;
+                player.deaths++;
+                player.x = 0; player.z = 26;
+                addKillfeed(`${bot.name} [AK-49] ТЫ`);
+                showBanner('ТЕБЯ ЗАБОБАЛИ!');
+              }
+              updateHUD();
+            }
+          }
+        }
+
+        // Кубики при смерти бота
+        for (let i = particles.length - 1; i >= 0; i--) {
+          const p = particles[i];
+          p.life -= dt;
+          p.vy -= 18 * dt;
+          p.mesh.position.x += p.vx * dt;
+          p.mesh.position.y = Math.max(0.12, p.mesh.position.y + p.vy * dt);
+          p.mesh.position.z += p.vz * dt;
+          p.mesh.rotation.x += dt * 5;
+          if (p.life <= 0) {
+            scene.remove(p.mesh);
+            particles.splice(i, 1);
+          }
+        }
+      }
+
+      renderer.render(scene, camera);
+    }
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
