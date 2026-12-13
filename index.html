@@ -113,7 +113,7 @@
   <div id="game"></div>
 
   <div id="menu">
-    <div class="badge">ГИПЕР-ЛЁГКАЯ ПАРОДИЯ • v4.0</div>
+    <div class="badge">ГИПЕР-ЛЁГКАЯ ПАРОДИЯ • v5.0</div>
     <h1>BOBABLOX <span>STRIKE 49</span></h1>
     <p class="sub">Как CS 2, только глупее, быстрее и с квадратными ботами</p>
     <div class="card">
@@ -123,7 +123,7 @@
       <div><kbd>R</kbd> Перезарядка &nbsp;|&nbsp; <kbd>F</kbd> Крутить пушку &nbsp;|&nbsp; <kbd>B</kbd> Купить ХП ($49)</div>
     </div>
     <div class="mp-box">
-      <div style="font-weight:800; font-size:14px; color:#38bdf8;">ИГРА С ДРУГОМ ПО КОДУ (WEBSOCKET)</div>
+      <div style="font-weight:800; font-size:14px; color:#38bdf8;">ИГРА С ДРУГОМ ПО КОДУ (АВТО)</div>
       <div class="mp-row">
         <button id="btn-host" class="mp-btn">Создать комнату</button>
         <input id="join-code" class="mp-input" placeholder="Код друга (boba-...)" />
@@ -132,7 +132,21 @@
       <label style="display:inline-flex; align-items:center; gap:6px; margin-top:8px; font-size:12px; color:#cbd5e1; cursor:pointer;">
         <input type="checkbox" id="chk-bots" checked /> Добавить глупых ботов
       </label>
-      <div id="mp-status" class="mp-status hidden"></div>
+      <div id="mp-status" class="mp-status hidden" style="white-space:pre-line;"></div>
+      <div style="margin-top:10px;">
+        <button id="btn-manual-toggle" class="mp-btn">Не подключается? Ручной режим (без серверов)</button>
+      </div>
+      <div id="manual-panel" class="hidden" style="margin-top:10px; text-align:left; font-size:12px; color:#cbd5e1;">
+        <div><b>Хост:</b> 1) «Создать код» → отправь код другу. 3) Вставь его ответный код → «Применить ответ».</div>
+        <div><b>Друг:</b> 2) Вставь код хоста → «Ответить» → отправь свой код хосту.</div>
+        <textarea id="rtc-text" style="width:100%; height:70px; margin-top:6px; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:8px; padding:6px; font-size:11px; user-select:text;"></textarea>
+        <div class="mp-row">
+          <button id="btn-rtc-host" class="mp-btn">1. Создать код (хост)</button>
+          <button id="btn-rtc-answer" class="mp-btn">2. Ответить (друг)</button>
+          <button id="btn-rtc-apply" class="mp-btn">3. Применить ответ (хост)</button>
+        </div>
+        <div id="rtc-status" class="mp-status"></div>
+      </div>
     </div>
 
     <button id="btn-play">В БОЙ (СОЛО)!</button>
@@ -528,18 +542,23 @@
       el.classList.remove('hidden');
     }
 
-    // ---- Сеть: несколько MQTT-брокеров параллельно, один общий топик комнаты ----
+    // ---- Сеть: MQTT-брокеры (авто) + ручной WebRTC (без серверов) ----
     const BROKERS = [
-      'wss://broker.emqx.io:8084/mqtt',
-      'wss://broker.hivemq.com:8884/mqtt',
-      'wss://test.mosquitto.org:8081'
+      { name: 'emqx', url: 'wss://broker.emqx.io:8084/mqtt' },
+      { name: 'hivemq', url: 'wss://broker.hivemq.com:8884/mqtt' },
+      { name: 'mosquitto', url: 'wss://test.mosquitto.org:8081' },
+      { name: 'eclipse', url: 'wss://mqtt.eclipseprojects.io:443/mqtt' },
+      { name: 'emqx-cn', url: 'wss://broker-cn.emqx.io:8084/mqtt' }
     ];
     let netClients = [];
+    let brokerState = {};
     let presenceTimer = null;
     let evSeq = 0;
     const seenEvents = new Set();
     const myId = Math.random().toString(36).slice(2, 10);
     let netIsHostSide = true;
+    let rtcPc = null;
+    let rtcDc = null;
 
     function netPublish(obj) {
       if (!roomCode) return;
@@ -550,6 +569,7 @@
       for (const c of netClients) {
         if (c.connected) { try { c.publish(topic, msg); } catch (e) {} }
       }
+      if (rtcDc && rtcDc.readyState === 'open') { try { rtcDc.send(msg); } catch (e) {} }
     }
 
     function sendNetState() {
@@ -568,7 +588,7 @@
     }
 
     function netConnected() {
-      return netClients.some(c => c.connected);
+      return netClients.some(c => c.connected) || (rtcDc && rtcDc.readyState === 'open');
     }
 
     function startGame(isHostSide = true) {
@@ -607,7 +627,6 @@
       if (!d || d.id === myId || d.from === myRole) return;
 
       if (d.type === 'hello') {
-        // отвечаем сразу, чтобы второй точно нас увидел
         netPublish({ type: 'hello' });
         onFriendSeen();
         return;
@@ -618,7 +637,6 @@
         return;
       }
 
-      // события (hit / killed) приходят через несколько брокеров — убираем дубли
       const key = d.id + ':' + d.seq;
       if (seenEvents.has(key)) return;
       seenEvents.add(key);
@@ -626,7 +644,6 @@
       if (d.type === 'hit') {
         player.hp -= d.dmg;
         AudioSys.beep(180, 90, 0.08, 'sawtooth', 0.14);
-        const dmgEl = document.getElementById('hp');
         if (player.hp <= 0) {
           player.hp = 100;
           player.deaths++;
@@ -647,54 +664,63 @@
       }
     }
 
+    function startPresence() {
+      if (presenceTimer) clearInterval(presenceTimer);
+      presenceTimer = setInterval(() => {
+        if (friend.active) return;
+        netPublish({ type: 'hello' });
+      }, 700);
+    }
+
+    function renderBrokerStatus(prefix) {
+      if (friend.active) return;
+      const parts = BROKERS.map(b => `${b.name} ${brokerState[b.name] === 'ok' ? '✅' : brokerState[b.name] === 'fail' ? '❌' : '⏳'}`);
+      setMpStatus(`${prefix}\n${parts.join('  ')}`);
+    }
+
     function connectRelay(code, role) {
-      if (typeof mqtt === 'undefined') { setMpStatus('Не загрузился сетевой модуль (проверь интернет)'); return; }
+      if (typeof mqtt === 'undefined') { setMpStatus('Не загрузился сетевой модуль mqtt (проверь интернет). Используй ручной режим ниже.'); return; }
       netClients.forEach(c => { try { c.end(true); } catch (e) {} });
       netClients = [];
-      if (presenceTimer) clearInterval(presenceTimer);
+      brokerState = {};
       friend.active = false;
       roomCode = code;
       myRole = role;
       netIsHostSide = role === 'host';
       const topic = `bobablox49/${roomCode}/m`;
+      const prefix = role === 'host'
+        ? `Код комнаты: ${roomCode} (скинь другу и жди)`
+        : `Стучимся в комнату ${roomCode}...`;
+      if (role === 'host') navigator.clipboard?.writeText(roomCode).catch(() => {});
 
-      setMpStatus('Подключаемся к серверам...');
-      let okCount = 0;
-      BROKERS.forEach((url) => {
+      BROKERS.forEach((b) => {
+        brokerState[b.name] = 'wait';
         let c;
         try {
-          c = mqtt.connect(url, {
+          c = mqtt.connect(b.url, {
             clientId: 'boba_' + Math.random().toString(16).slice(2, 12),
             clean: true,
-            connectTimeout: 8000,
-            reconnectPeriod: 2000
+            connectTimeout: 10000,
+            reconnectPeriod: 3000
           });
-        } catch (e) { return; }
+        } catch (e) { brokerState[b.name] = 'fail'; return; }
         netClients.push(c);
 
         c.on('connect', () => {
-          c.subscribe(topic, { qos: 0 }, () => {
-            okCount++;
-            if (friend.active) return;
-            if (role === 'host') {
-              setMpStatus(`Код комнаты: ${roomCode} (скинь другу и жди) • серверов: ${netClients.filter(x => x.connected).length}`);
-              navigator.clipboard?.writeText(roomCode).catch(() => {});
-            } else {
-              setMpStatus(`Стучимся в комнату ${roomCode}... • серверов: ${netClients.filter(x => x.connected).length}`);
-            }
+          c.subscribe(topic, { qos: 0 }, (err) => {
+            if (err) return;
+            brokerState[b.name] = 'ok';
+            renderBrokerStatus(prefix);
             netPublish({ type: 'hello' });
           });
         });
         c.on('message', (t, payload) => handleNetMessage(payload));
-        c.on('error', () => {});
+        c.on('close', () => { brokerState[b.name] = 'fail'; renderBrokerStatus(prefix); });
+        c.on('error', () => { brokerState[b.name] = 'fail'; renderBrokerStatus(prefix); });
       });
 
-      // Повторяем "hello" каждые 700 мс, пока не увидим друга
-      presenceTimer = setInterval(() => {
-        if (friend.active) return;
-        netPublish({ type: 'hello' });
-        if (!netConnected()) setMpStatus('Нет связи ни с одним сервером. Проверь интернет/VPN...');
-      }, 700);
+      renderBrokerStatus(prefix);
+      startPresence();
     }
 
     document.getElementById('btn-host').onclick = () => {
@@ -706,6 +732,89 @@
       const code = document.getElementById('join-code').value.trim().toLowerCase();
       if (!code) { setMpStatus('Введи код друга!'); return; }
       connectRelay(code, 'join');
+    };
+
+    // ---- Ручной режим (WebRTC без серверов, обмен кодами через мессенджер) ----
+    const RTC_CFG = { iceServers: [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:stun.cloudflare.com:3478' }
+    ] };
+
+    function waitIce(pc) {
+      return new Promise((resolve) => {
+        if (pc.iceGatheringState === 'complete') return resolve();
+        const t = setTimeout(resolve, 6000);
+        pc.addEventListener('icegatheringstatechange', () => {
+          if (pc.iceGatheringState === 'complete') { clearTimeout(t); resolve(); }
+        });
+      });
+    }
+
+    function rtcSetup(pc, role) {
+      roomCode = 'manual';
+      myRole = role;
+      netIsHostSide = role === 'host';
+      friend.active = false;
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'failed') setRtcStatus('Не удалось соединиться напрямую (NAT/VPN). Попробуйте авто-режим или отключите VPN.');
+      };
+    }
+
+    function rtcBindChannel(dc) {
+      rtcDc = dc;
+      dc.onopen = () => {
+        setRtcStatus('Канал открыт! Заходим...');
+        startPresence();
+        netPublish({ type: 'hello' });
+      };
+      dc.onmessage = (e) => handleNetMessage(e.data);
+    }
+
+    function setRtcStatus(t) { document.getElementById('rtc-status').textContent = t; }
+    const rtcBox = () => document.getElementById('rtc-text');
+
+    document.getElementById('btn-manual-toggle').onclick = () => {
+      document.getElementById('manual-panel').classList.toggle('hidden');
+    };
+
+    document.getElementById('btn-rtc-host').onclick = async () => {
+      try {
+        rtcPc = new RTCPeerConnection(RTC_CFG);
+        rtcSetup(rtcPc, 'host');
+        rtcBindChannel(rtcPc.createDataChannel('game'));
+        setRtcStatus('Создаём код...');
+        await rtcPc.setLocalDescription(await rtcPc.createOffer());
+        await waitIce(rtcPc);
+        rtcBox().value = btoa(JSON.stringify(rtcPc.localDescription));
+        navigator.clipboard?.writeText(rtcBox().value).catch(() => {});
+        setRtcStatus('ШАГ 1 ГОТОВ: код скопирован. Отправь его другу. Когда друг пришлёт ответный код — вставь его сюда и нажми «Применить ответ».');
+      } catch (e) { setRtcStatus('Ошибка: ' + e.message); }
+    };
+
+    document.getElementById('btn-rtc-answer').onclick = async () => {
+      try {
+        const offer = JSON.parse(atob(rtcBox().value.trim()));
+        rtcPc = new RTCPeerConnection(RTC_CFG);
+        rtcSetup(rtcPc, 'join');
+        rtcPc.ondatachannel = (e) => rtcBindChannel(e.channel);
+        await rtcPc.setRemoteDescription(offer);
+        await rtcPc.setLocalDescription(await rtcPc.createAnswer());
+        setRtcStatus('Создаём ответ...');
+        await waitIce(rtcPc);
+        rtcBox().value = btoa(JSON.stringify(rtcPc.localDescription));
+        navigator.clipboard?.writeText(rtcBox().value).catch(() => {});
+        setRtcStatus('ОТВЕТ ГОТОВ: код скопирован. Отправь его хосту и жди — игра запустится сама.');
+      } catch (e) { setRtcStatus('Неверный код друга: ' + e.message); }
+    };
+
+    document.getElementById('btn-rtc-apply').onclick = async () => {
+      try {
+        if (!rtcPc) { setRtcStatus('Сначала нажми «1. Создать код (хост)».'); return; }
+        const ans = JSON.parse(atob(rtcBox().value.trim()));
+        await rtcPc.setRemoteDescription(ans);
+        setRtcStatus('Ответ принят, соединяемся...');
+      } catch (e) { setRtcStatus('Неверный ответный код: ' + e.message); }
     };
 
     // --- Управление ---
