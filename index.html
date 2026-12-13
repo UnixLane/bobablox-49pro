@@ -113,7 +113,7 @@
   <div id="game"></div>
 
   <div id="menu">
-    <div class="badge">ГИПЕР-ЛЁГКАЯ ПАРОДИЯ • v3.0</div>
+    <div class="badge">ГИПЕР-ЛЁГКАЯ ПАРОДИЯ • v4.0</div>
     <h1>BOBABLOX <span>STRIKE 49</span></h1>
     <p class="sub">Как CS 2, только глупее, быстрее и с квадратными ботами</p>
     <div class="card">
@@ -528,20 +528,47 @@
       el.classList.remove('hidden');
     }
 
+    // ---- Сеть: несколько MQTT-брокеров параллельно, один общий топик комнаты ----
+    const BROKERS = [
+      'wss://broker.emqx.io:8084/mqtt',
+      'wss://broker.hivemq.com:8884/mqtt',
+      'wss://test.mosquitto.org:8081'
+    ];
+    let netClients = [];
+    let presenceTimer = null;
+    let evSeq = 0;
+    const seenEvents = new Set();
+    const myId = Math.random().toString(36).slice(2, 10);
+    let netIsHostSide = true;
+
+    function netPublish(obj) {
+      if (!roomCode) return;
+      obj.id = myId;
+      obj.from = myRole;
+      const msg = JSON.stringify(obj);
+      const topic = `bobablox49/${roomCode}/m`;
+      for (const c of netClients) {
+        if (c.connected) { try { c.publish(topic, msg); } catch (e) {} }
+      }
+    }
+
     function sendNetState() {
-      if (!mq || !mq.connected || !roomCode) return;
-      mq.publish(`bobablox49/${roomCode}/${myRole}`, JSON.stringify({
+      netPublish({
+        type: 'state',
         x: +player.x.toFixed(2),
         y: +player.y.toFixed(2),
         z: +player.z.toFixed(2),
         yaw: +(player.yaw + Math.PI).toFixed(2)
-      }));
+      });
     }
 
     function sendNetEvent(obj) {
-      if (!mq || !mq.connected || !roomCode) return;
-      obj.from = myRole;
-      mq.publish(`bobablox49/${roomCode}/ev`, JSON.stringify(obj));
+      obj.seq = ++evSeq;
+      netPublish(obj);
+    }
+
+    function netConnected() {
+      return netClients.some(c => c.connected);
     }
 
     function startGame(isHostSide = true) {
@@ -555,7 +582,7 @@
       friend.tx = 0;
       friend.tz = isHostSide ? -26 : 26;
       friend.root.position.set(friend.tx, 0, friend.tz);
-      renderer.domElement.requestPointerLock();
+      try { renderer.domElement.requestPointerLock(); } catch (e) {}
       const wantBots = document.getElementById('chk-bots').checked;
       if (wantBots && bots.length === 0) {
         const count = friend.active ? 3 : 5;
@@ -564,81 +591,110 @@
       updateHUD();
     }
 
+    function onFriendSeen() {
+      if (!friend.active) {
+        friend.active = true;
+        friend.root.visible = true;
+        setMpStatus('Друг найден! Запускаемся...');
+      }
+      if (presenceTimer) { clearInterval(presenceTimer); presenceTimer = null; }
+      if (!isPlaying) setTimeout(() => startGame(netIsHostSide), 200);
+    }
+
+    function handleNetMessage(payload) {
+      let d;
+      try { d = JSON.parse(payload.toString()); } catch (e) { return; }
+      if (!d || d.id === myId || d.from === myRole) return;
+
+      if (d.type === 'hello') {
+        // отвечаем сразу, чтобы второй точно нас увидел
+        netPublish({ type: 'hello' });
+        onFriendSeen();
+        return;
+      }
+      if (d.type === 'state') {
+        onFriendSeen();
+        friend.tx = d.x; friend.ty = d.y; friend.tz = d.z; friend.tyaw = d.yaw;
+        return;
+      }
+
+      // события (hit / killed) приходят через несколько брокеров — убираем дубли
+      const key = d.id + ':' + d.seq;
+      if (seenEvents.has(key)) return;
+      seenEvents.add(key);
+
+      if (d.type === 'hit') {
+        player.hp -= d.dmg;
+        AudioSys.beep(180, 90, 0.08, 'sawtooth', 0.14);
+        const dmgEl = document.getElementById('hp');
+        if (player.hp <= 0) {
+          player.hp = 100;
+          player.deaths++;
+          player.x = (Math.random() - 0.5) * 10;
+          player.z = netIsHostSide ? 26 : -26;
+          addKillfeed(`ДРУГ [${d.wepName}] ${d.isHead ? '💀 ' : ''}ТЫ`);
+          showBanner('ДРУГ ТЕБЯ ЗАБОБАЛ!');
+          sendNetEvent({ type: 'killed', isHead: d.isHead, wepName: d.wepName });
+        }
+        updateHUD();
+      } else if (d.type === 'killed') {
+        AudioSys.oof();
+        popCubes(friend.root.position);
+        player.kills++;
+        player.money += 49;
+        addKillfeed(`ТЫ [${d.wepName}] ${d.isHead ? '💀 ' : ''}ДРУГ`);
+        updateHUD();
+      }
+    }
+
     function connectRelay(code, role) {
       if (typeof mqtt === 'undefined') { setMpStatus('Не загрузился сетевой модуль (проверь интернет)'); return; }
-      if (mq) { try { mq.end(true); } catch (e) {} }
+      netClients.forEach(c => { try { c.end(true); } catch (e) {} });
+      netClients = [];
+      if (presenceTimer) clearInterval(presenceTimer);
+      friend.active = false;
       roomCode = code;
       myRole = role;
-      const otherRole = role === 'host' ? 'join' : 'host';
-      const isHostSide = role === 'host';
+      netIsHostSide = role === 'host';
+      const topic = `bobablox49/${roomCode}/m`;
 
-      setMpStatus('Подключаемся к серверу...');
-      mq = mqtt.connect('wss://broker.emqx.io:8084/mqtt', {
-        clientId: 'boba_' + Math.random().toString(16).slice(2, 10),
-        clean: true,
-        connectTimeout: 8000
+      setMpStatus('Подключаемся к серверам...');
+      let okCount = 0;
+      BROKERS.forEach((url) => {
+        let c;
+        try {
+          c = mqtt.connect(url, {
+            clientId: 'boba_' + Math.random().toString(16).slice(2, 12),
+            clean: true,
+            connectTimeout: 8000,
+            reconnectPeriod: 2000
+          });
+        } catch (e) { return; }
+        netClients.push(c);
+
+        c.on('connect', () => {
+          c.subscribe(topic, { qos: 0 }, () => {
+            okCount++;
+            if (friend.active) return;
+            if (role === 'host') {
+              setMpStatus(`Код комнаты: ${roomCode} (скинь другу и жди) • серверов: ${netClients.filter(x => x.connected).length}`);
+              navigator.clipboard?.writeText(roomCode).catch(() => {});
+            } else {
+              setMpStatus(`Стучимся в комнату ${roomCode}... • серверов: ${netClients.filter(x => x.connected).length}`);
+            }
+            netPublish({ type: 'hello' });
+          });
+        });
+        c.on('message', (t, payload) => handleNetMessage(payload));
+        c.on('error', () => {});
       });
 
-      mq.on('connect', () => {
-        mq.subscribe(`bobablox49/${roomCode}/${otherRole}`);
-        mq.subscribe(`bobablox49/${roomCode}/ev`);
-        if (role === 'host') {
-          setMpStatus(`Код комнаты: ${roomCode} (скинь другу и жди)`);
-          navigator.clipboard?.writeText(roomCode).catch(() => {});
-        } else {
-          setMpStatus(`Стучимся в комнату ${roomCode}...`);
-          sendNetEvent({ type: 'hello' });
-        }
-      });
-
-      mq.on('message', (topic, payload) => {
-        let d;
-        try { d = JSON.parse(payload.toString()); } catch (e) { return; }
-
-        if (topic.endsWith('/' + otherRole)) {
-          if (!friend.active) {
-            friend.active = true;
-            friend.root.visible = true;
-            if (!isPlaying) startGame(isHostSide);
-          }
-          friend.tx = d.x; friend.ty = d.y; friend.tz = d.z; friend.tyaw = d.yaw;
-          return;
-        }
-
-        if (d.from === myRole) return;
-
-        if (d.type === 'hello') {
-          friend.active = true;
-          friend.root.visible = true;
-          setMpStatus('Друг найден! Запускаемся...');
-          if (role === 'host') sendNetEvent({ type: 'hello' });
-          setTimeout(() => startGame(isHostSide), 250);
-        } else if (d.type === 'hit') {
-          player.hp -= d.dmg;
-          AudioSys.beep(180, 90, 0.08, 'sawtooth', 0.14);
-          if (player.hp <= 0) {
-            player.hp = 100;
-            player.deaths++;
-            player.x = (Math.random() - 0.5) * 10;
-            player.z = isHostSide ? 26 : -26;
-            addKillfeed(`ДРУГ [${d.wepName}] ${d.isHead ? '💀 ' : ''}ТЫ`);
-            showBanner('ДРУГ ТЕБЯ ЗАБОБАЛ!');
-            sendNetEvent({ type: 'killed', isHead: d.isHead, wepName: d.wepName });
-          }
-          updateHUD();
-        } else if (d.type === 'killed') {
-          AudioSys.oof();
-          popCubes(friend.root.position);
-          player.kills++;
-          player.money += 49;
-          addKillfeed(`ТЫ [${d.wepName}] ${d.isHead ? '💀 ' : ''}ДРУГ`);
-          updateHUD();
-        }
-      });
-
-      mq.on('error', (err) => {
-        setMpStatus('Ошибка сети: ' + (err.message || 'нет доступа к брокеру'));
-      });
+      // Повторяем "hello" каждые 700 мс, пока не увидим друга
+      presenceTimer = setInterval(() => {
+        if (friend.active) return;
+        netPublish({ type: 'hello' });
+        if (!netConnected()) setMpStatus('Нет связи ни с одним сервером. Проверь интернет/VPN...');
+      }, 700);
     }
 
     document.getElementById('btn-host').onclick = () => {
@@ -758,7 +814,7 @@
         }
 
         // Синхронизация с другом
-        if (friend.active && mq && mq.connected) {
+        if (friend.active && netConnected()) {
           if (now - lastNetSend > 45) {
             lastNetSend = now;
             sendNetState();
