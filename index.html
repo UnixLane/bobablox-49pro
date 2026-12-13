@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Bobablox Strike 49 — Гипер-лёгкая пародия на CS2</title>
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; font-family: 'Segoe UI', sans-serif; }
     html, body { width: 100%; height: 100%; overflow: hidden; background: #111827; color: #fff; }
@@ -29,10 +30,25 @@
     kbd { background: #334155; padding: 2px 6px; border-radius: 4px; color: #fff; font-weight: 700; font-size: 11px; }
     #btn-play {
       background: linear-gradient(90deg, #38bdf8, #3b82f6); border: none; color: #fff;
-      font-size: 20px; font-weight: 900; padding: 14px 44px; border-radius: 10px; cursor: pointer;
+      font-size: 18px; font-weight: 900; padding: 12px 34px; border-radius: 10px; cursor: pointer;
       box-shadow: 0 8px 25px rgba(56, 189, 248, 0.35);
     }
     #btn-play:hover { transform: scale(1.04); }
+    .mp-box {
+      background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.3);
+      border-radius: 12px; padding: 14px 20px; max-width: 440px; width: 100%; margin-bottom: 14px;
+    }
+    .mp-row { display: flex; gap: 8px; margin-top: 8px; justify-content: center; flex-wrap: wrap; }
+    .mp-btn {
+      background: #1e293b; border: 1px solid #475569; color: #fff; padding: 8px 14px;
+      border-radius: 8px; font-weight: 700; cursor: pointer; font-size: 13px;
+    }
+    .mp-btn:hover { background: #334155; border-color: #38bdf8; }
+    .mp-input {
+      background: #0f172a; border: 1px solid #475569; color: #fff; padding: 8px 12px;
+      border-radius: 8px; font-size: 13px; width: 150px; outline: none;
+    }
+    .mp-status { margin-top: 8px; font-size: 13px; color: #fbbf24; font-weight: 700; }
 
     /* HUD */
     #hud { position: fixed; inset: 0; z-index: 10; pointer-events: none; }
@@ -106,7 +122,20 @@
       <div><kbd>1</kbd> AK-49 &nbsp;|&nbsp; <kbd>2</kbd> AWP-49 &nbsp;|&nbsp; <kbd>3</kbd> Boba-Нож</div>
       <div><kbd>R</kbd> Перезарядка &nbsp;|&nbsp; <kbd>F</kbd> Крутить пушку &nbsp;|&nbsp; <kbd>B</kbd> Купить ХП ($49)</div>
     </div>
-    <button id="btn-play">В БОЙ!</button>
+    <div class="mp-box">
+      <div style="font-weight:800; font-size:14px; color:#38bdf8;">ИГРА С ДРУГОМ ПО КОДУ (P2P)</div>
+      <div class="mp-row">
+        <button id="btn-host" class="mp-btn">Создать комнату</button>
+        <input id="join-code" class="mp-input" placeholder="Код друга (boba-...)" />
+        <button id="btn-join" class="mp-btn">Войти</button>
+      </div>
+      <label style="display:inline-flex; align-items:center; gap:6px; margin-top:8px; font-size:12px; color:#cbd5e1; cursor:pointer;">
+        <input type="checkbox" id="chk-bots" checked /> Добавить глупых ботов
+      </label>
+      <div id="mp-status" class="mp-status hidden"></div>
+    </div>
+
+    <button id="btn-play">В БОЙ (СОЛО)!</button>
   </div>
 
   <div id="scope" class="hidden"></div>
@@ -115,7 +144,7 @@
     <div class="top-bar">
       <span class="ct">ТЫ: <span id="score-me">0</span></span>
       <span>|</span>
-      <span class="t">БОТЫ: <span id="score-bots">0</span></span>
+      <span class="t" id="enemy-label">БОТЫ: <span id="score-bots">0</span></span>
     </div>
     <div id="killfeed"></div>
     <div id="msg-banner" class="hidden"></div>
@@ -412,12 +441,24 @@
       raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
       const botMeshes = [];
       bots.forEach(b => botMeshes.push(b.body, b.head));
+      if (friend.active) botMeshes.push(friend.body, friend.head);
       const allTargets = [...botMeshes, ...rayTargets];
       const hits = raycaster.intersectObjects(allTargets, false);
 
       if (hits.length > 0) {
         const h = hits[0];
         if (curWep === 'knife' && h.distance > 3.2) return;
+        const isFriendHit = h.object.userData.isFriend;
+        if (isFriendHit && conn && conn.open) {
+          const isHead = h.object.userData.part === 'head';
+          const dmg = w.dmg * (isHead ? 3 : 1);
+          AudioSys.dink();
+          const hm = document.getElementById('hitmarker');
+          hm.classList.remove('hidden');
+          setTimeout(() => hm.classList.add('hidden'), 90);
+          conn.send({ type: 'hit', dmg, isHead, wepName: w.name });
+          return;
+        }
         const bot = h.object.userData.bot;
         if (bot) {
           const isHead = h.object.userData.part === 'head';
@@ -452,16 +493,124 @@
       updateHUD();
     }
 
-    // --- Управление ---
-    document.getElementById('btn-play').onclick = () => {
+    // --- Мультиплеер с другом (PeerJS) ---
+    let peer = null;
+    let conn = null;
+    let lastNetSend = 0;
+
+    const friend = {
+      active: false,
+      tx: 0, ty: 0, tz: -26, tyaw: 0,
+      root: new THREE.Group(),
+      body: null, head: null
+    };
+    (function buildFriendMesh() {
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.7, 1.0, 0.45), new THREE.MeshStandardMaterial({ color: 0x2563eb }));
+      body.position.y = 0.8;
+      body.userData = { part: 'body', isFriend: true };
+      const head = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), new THREE.MeshStandardMaterial({ color: 0x60a5fa }));
+      head.position.y = 1.6;
+      head.userData = { part: 'head', isFriend: true };
+      const visor = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.14, 0.06), new THREE.MeshBasicMaterial({ color: 0x00f0ff }));
+      visor.position.set(0, 0.04, 0.25);
+      head.add(visor);
+      friend.body = body;
+      friend.head = head;
+      friend.root.add(body, head);
+      friend.root.visible = false;
+      scene.add(friend.root);
+    })();
+
+    function setMpStatus(msg) {
+      const el = document.getElementById('mp-status');
+      el.textContent = msg;
+      el.classList.remove('hidden');
+    }
+
+    function startGame(isHostSide = true) {
       AudioSys.init();
       document.getElementById('menu').classList.add('hidden');
       document.getElementById('hud').classList.remove('hidden');
       isPlaying = true;
+      player.x = 0;
+      player.z = isHostSide ? 26 : -26;
       renderer.domElement.requestPointerLock();
-      if (bots.length === 0) for (let i = 0; i < 5; i++) spawnBot();
+      const wantBots = document.getElementById('chk-bots').checked;
+      if (wantBots && bots.length === 0) {
+        const count = friend.active ? 3 : 5;
+        for (let i = 0; i < count; i++) spawnBot();
+      }
       updateHUD();
+    }
+
+    function setupConn(c, isHostSide) {
+      conn = c;
+      c.on('open', () => {
+        friend.active = true;
+        friend.root.visible = true;
+        setMpStatus('Друг подключился! Запускаемся...');
+        setTimeout(() => startGame(isHostSide), 500);
+      });
+      c.on('data', (d) => {
+        if (d.type === 'state') {
+          friend.tx = d.x; friend.ty = d.y; friend.tz = d.z; friend.tyaw = d.yaw;
+        } else if (d.type === 'hit') {
+          player.hp -= d.dmg;
+          AudioSys.beep(180, 90, 0.08, 'sawtooth', 0.14);
+          if (player.hp <= 0) {
+            player.hp = 100;
+            player.deaths++;
+            player.x = (Math.random() - 0.5) * 10;
+            player.z = isHostSide ? 26 : -26;
+            addKillfeed(`ДРУГ [${d.wepName}] ${d.isHead ? '💀 ' : ''}ТЫ`);
+            showBanner('ДРУГ ТЕБЯ ЗАБОБАЛ!');
+            c.send({ type: 'killed', isHead: d.isHead, wepName: d.wepName });
+          }
+          updateHUD();
+        } else if (d.type === 'killed') {
+          AudioSys.oof();
+          popCubes(friend.root.position);
+          player.kills++;
+          player.money += 49;
+          addKillfeed(`ТЫ [${d.wepName}] ${d.isHead ? '💀 ' : ''}ДРУГ`);
+          updateHUD();
+        }
+      });
+      c.on('close', () => {
+        friend.active = false;
+        friend.root.visible = false;
+        showBanner('ДРУГ ВЫШЕЛ');
+      });
+    }
+
+    document.getElementById('btn-host').onclick = () => {
+      if (typeof Peer === 'undefined') { setMpStatus('PeerJS не загрузился (нет сети)'); return; }
+      const code = 'boba-' + Math.floor(1000 + Math.random() * 9000);
+      setMpStatus('Создаём комнату...');
+      peer = new Peer(code);
+      peer.on('open', (id) => {
+        setMpStatus(`Код комнаты: ${id} (скинь другу и жди)`);
+        navigator.clipboard?.writeText(id).catch(() => {});
+      });
+      peer.on('connection', (c) => setupConn(c, true));
+      peer.on('error', (err) => setMpStatus('Ошибка: ' + err.type));
     };
+
+    document.getElementById('btn-join').onclick = () => {
+      if (typeof Peer === 'undefined') { setMpStatus('PeerJS не загрузился (нет сети)'); return; }
+      const code = document.getElementById('join-code').value.trim();
+      if (!code) { setMpStatus('Введи код друга!'); return; }
+      setMpStatus('Подключаемся к ' + code + '...');
+      peer = new Peer();
+      peer.on('open', () => {
+        const c = peer.connect(code);
+        setupConn(c, false);
+      });
+      peer.on('error', (err) => setMpStatus('Ошибка: ' + err.type));
+    };
+
+    // --- Управление ---
+    document.getElementById('btn-play').onclick = () => startGame(true);
 
     document.addEventListener('pointerlockchange', () => {
       if (document.pointerLockElement !== renderer.domElement && isPlaying) {
@@ -563,6 +712,18 @@
           vmGroup.rotation.x = inspectSpin;
         } else {
           vmGroup.rotation.x = 0;
+        }
+
+        // Синхронизация с другом
+        if (friend.active && conn && conn.open) {
+          if (now - lastNetSend > 40) {
+            lastNetSend = now;
+            conn.send({ type: 'state', x: player.x, y: player.y, z: player.z, yaw: player.yaw + Math.PI });
+          }
+          friend.root.position.x += (friend.tx - friend.root.position.x) * 0.3;
+          friend.root.position.y += (friend.ty - friend.root.position.y) * 0.3;
+          friend.root.position.z += (friend.tz - friend.root.position.z) * 0.3;
+          friend.root.rotation.y = friend.tyaw;
         }
 
         // Движение и стрельба глупых ботов
