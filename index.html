@@ -449,14 +449,16 @@
         const h = hits[0];
         if (curWep === 'knife' && h.distance > 3.2) return;
         const isFriendHit = h.object.userData.isFriend;
-        if (isFriendHit && conn && conn.open) {
+        if (isFriendHit) {
           const isHead = h.object.userData.part === 'head';
           const dmg = w.dmg * (isHead ? 3 : 1);
           AudioSys.dink();
           const hm = document.getElementById('hitmarker');
           hm.classList.remove('hidden');
           setTimeout(() => hm.classList.add('hidden'), 90);
-          conn.send({ type: 'hit', dmg, isHead, wepName: w.name });
+          if (conn && conn.open) {
+            conn.send({ type: 'hit', dmg, isHead, wepName: w.name });
+          }
           return;
         }
         const bot = h.object.userData.bot;
@@ -497,6 +499,17 @@
     let peer = null;
     let conn = null;
     let lastNetSend = 0;
+    let joinTimer = null;
+
+    const PEER_CFG = {
+      config: {
+        iceServers: [
+          { urls: 'stun:stun.l.google.com:19302' },
+          { urls: 'stun:stun1.l.google.com:19302' },
+          { urls: 'stun:global.stun.twilio.com:3478' }
+        ]
+      }
+    };
 
     const friend = {
       active: false,
@@ -528,12 +541,16 @@
     }
 
     function startGame(isHostSide = true) {
+      if (isPlaying) return;
       AudioSys.init();
       document.getElementById('menu').classList.add('hidden');
       document.getElementById('hud').classList.remove('hidden');
       isPlaying = true;
       player.x = 0;
       player.z = isHostSide ? 26 : -26;
+      friend.tx = 0;
+      friend.tz = isHostSide ? -26 : 26;
+      friend.root.position.set(friend.tx, 0, friend.tz);
       renderer.domElement.requestPointerLock();
       const wantBots = document.getElementById('chk-bots').checked;
       if (wantBots && bots.length === 0) {
@@ -543,16 +560,24 @@
       updateHUD();
     }
 
+    function activateFriend(c, isHostSide) {
+      if (joinTimer) { clearTimeout(joinTimer); joinTimer = null; }
+      friend.active = true;
+      friend.root.visible = true;
+      setMpStatus('Друг подключился! Запускаемся...');
+      if (c.open) c.send({ type: 'hello' });
+      if (!isPlaying) setTimeout(() => startGame(isHostSide), 300);
+    }
+
     function setupConn(c, isHostSide) {
       conn = c;
-      c.on('open', () => {
-        friend.active = true;
-        friend.root.visible = true;
-        setMpStatus('Друг подключился! Запускаемся...');
-        setTimeout(() => startGame(isHostSide), 500);
-      });
+      c.on('open', () => activateFriend(c, isHostSide));
       c.on('data', (d) => {
-        if (d.type === 'state') {
+        if (!d || !d.type) return;
+        if (d.type === 'hello') {
+          if (!friend.active) activateFriend(c, isHostSide);
+        } else if (d.type === 'state') {
+          if (!friend.active) activateFriend(c, isHostSide);
           friend.tx = d.x; friend.ty = d.y; friend.tz = d.z; friend.tyaw = d.yaw;
         } else if (d.type === 'hit') {
           player.hp -= d.dmg;
@@ -564,7 +589,7 @@
             player.z = isHostSide ? 26 : -26;
             addKillfeed(`ДРУГ [${d.wepName}] ${d.isHead ? '💀 ' : ''}ТЫ`);
             showBanner('ДРУГ ТЕБЯ ЗАБОБАЛ!');
-            c.send({ type: 'killed', isHead: d.isHead, wepName: d.wepName });
+            if (c.open) c.send({ type: 'killed', isHead: d.isHead, wepName: d.wepName });
           }
           updateHUD();
         } else if (d.type === 'killed') {
@@ -576,6 +601,9 @@
           updateHUD();
         }
       });
+      c.on('error', (err) => {
+        setMpStatus('Ошибка канала: ' + (err.message || err));
+      });
       c.on('close', () => {
         friend.active = false;
         friend.root.visible = false;
@@ -585,9 +613,10 @@
 
     document.getElementById('btn-host').onclick = () => {
       if (typeof Peer === 'undefined') { setMpStatus('PeerJS не загрузился (нет сети)'); return; }
+      if (peer) peer.destroy();
       const code = 'boba-' + Math.floor(1000 + Math.random() * 9000);
       setMpStatus('Создаём комнату...');
-      peer = new Peer(code);
+      peer = new Peer(code, PEER_CFG);
       peer.on('open', (id) => {
         setMpStatus(`Код комнаты: ${id} (скинь другу и жди)`);
         navigator.clipboard?.writeText(id).catch(() => {});
@@ -598,13 +627,19 @@
 
     document.getElementById('btn-join').onclick = () => {
       if (typeof Peer === 'undefined') { setMpStatus('PeerJS не загрузился (нет сети)'); return; }
-      const code = document.getElementById('join-code').value.trim();
+      const code = document.getElementById('join-code').value.trim().toLowerCase();
       if (!code) { setMpStatus('Введи код друга!'); return; }
+      if (peer) peer.destroy();
       setMpStatus('Подключаемся к ' + code + '...');
-      peer = new Peer();
+      peer = new Peer(PEER_CFG);
       peer.on('open', () => {
-        const c = peer.connect(code);
+        const c = peer.connect(code, { reliable: true, serialization: 'json' });
         setupConn(c, false);
+        joinTimer = setTimeout(() => {
+          if (!c.open) {
+            setMpStatus('Не удалось соединиться (NAT/VPN блокирует P2P). Отключите VPN или попробуйте другой Wi-Fi.');
+          }
+        }, 10000);
       });
       peer.on('error', (err) => setMpStatus('Ошибка: ' + err.type));
     };
